@@ -11,6 +11,7 @@ import tempfile
 import unittest
 import wave
 
+from workflow_fixture import checked_cli
 from lyric_fixture import write_checklist, write_json
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -42,7 +43,7 @@ class FullCoverageCLI(unittest.TestCase):
         self.raw = self.root / "lesson.json"
         self.output = self.root / "output.mp4"
         self.make_wav(self.source, 14)
-        write_checklist(self.proof, self.source, REFERENCE)
+        write_checklist(self.proof, self.source, REFERENCE, [(.25,.78),(1.02,1.49),(1.73,2.13),(2.45,2.91)])
         self.data = {
             "title": "Test lesson",
             "lines": [
@@ -66,8 +67,7 @@ class FullCoverageCLI(unittest.TestCase):
         cmd = [sys.executable, "-B", str(SCRIPTS/"render_video.py"), str(self.raw),
                str(media or self.source), "--output", str(self.output),
                "--width", "1280", "--height", "720", *manifest]
-        return subprocess.run(cmd, capture_output=True, timeout=60,
-                              env=dict(os.environ, PYTHONUTF8="1"), encoding="utf8")
+        return checked_cli(cmd, encoding="utf8")
 
     def reject(self, **kwargs):
         proc = self.run_render(**kwargs)
@@ -89,6 +89,11 @@ class FullCoverageCLI(unittest.TestCase):
             card("L002", "影を", "かげを", "把影子", 1.02, 1.19),
             card("L002", "数える", "かぞえる", "数起来", 1.19, 1.49),
         ]
+        proof = json.loads(self.proof.read_text(encoding="utf8"))
+        proof["occurrences"][1]["fragmentFirstWords"] = [
+            {"start": 1.02, "evidence": "Independent synthetic fixture marker A"},
+            {"start": 1.19, "evidence": "Independent synthetic fixture marker B"}]
+        write_json(self.proof, proof)
         proc = self.run_render()
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
         result = json.loads(proc.stdout)
@@ -137,6 +142,10 @@ class FullCoverageCLI(unittest.TestCase):
         # this card would be current (1.003 s through 1.016 s).
         self.data["lines"][1].update(start=1.003,end=1.016)
         self.data["lines"][2]["start"] = 1.016
+        proof = json.loads(self.proof.read_text(encoding="utf8"))
+        proof["occurrences"][1].update(verifiedStart=1.003, verifiedEnd=1.016)
+        proof["occurrences"][2].update(verifiedStart=1.016)
+        write_json(self.proof, proof)
         self.assertIn("L002", self.reject())
 
     def test_cli_does_not_publish_without_independent_checklist(self):

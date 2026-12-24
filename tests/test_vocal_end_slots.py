@@ -11,6 +11,7 @@ from pathlib import Path
 SCRIPTS = Path(__file__).resolve().parents[1] / "scripts"
 sys.path.insert(0, str(SCRIPTS))
 import video_cards
+from workflow_fixture import checked_cli
 from lyric_fixture import write_checklist
 from test_persistent_cards import call
 
@@ -200,9 +201,11 @@ class FirstWordCLI(unittest.TestCase):
                 data["occurrences"][1].update(vocalEnd=ends[1]/rate,vocalEndKind=CERTIFIED,
                               vocalEndEvidence="Isolated right-channel voice continues past next entrance")
             check.write_text(json.dumps(data),encoding="utf8")
-            report=json.loads(call([sys.executable,"-B",SCRIPTS/"render_video.py",lesson,media,
+            rendered=checked_cli([sys.executable,"-B",SCRIPTS/"render_video.py",lesson,media,
                     "--output",out,"--width","1280","--height","720","--card-arrangement","stacked",
-                    "--card-box",".03,.03,.90,.90","--lyric-checklist",check,*extra]))
+                    "--card-box",".03,.03,.90,.90","--lyric-checklist",check,*extra])
+            self.assertEqual(rendered.returncode, 0, rendered.stderr)
+            report = json.loads(rendered.stdout)
             self.assertEqual(report["audioMode"],"copy")
             timing=report["layoutPlan"]["cardTiming"]
             self.assertEqual(timing["nextFirstWordSwitches"],3)

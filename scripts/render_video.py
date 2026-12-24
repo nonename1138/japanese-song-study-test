@@ -14,8 +14,9 @@ import subprocess
 import sys
 import tempfile
 
+from release_delivery import RegistrationPending
 from build_lesson import MEDIA_EXTENSIONS, check_path, load_lesson
-from lyric_coverage import CoverageError, check_lyric_coverage, check_timeline
+from lyric_coverage import CoverageError, check_lyric_coverage, check_timeline, require_delivery_timing
 
 
 class RenderError(ValueError):
@@ -81,7 +82,7 @@ def _tracks(meta):
 
 def _frame_lists(probe, file):
     result = _jsonprobe(probe, file, "-show_frames", "-show_entries",
-                        "frame=stream_index,media_type,best_effort_timestamp_time,pts_time,nb_samples")
+                        "frame=stream_index,media_type,best_effort_timestamp_time,pts_time,nb_samples,duration_time,pkt_duration_time")
     groups = {}
     for f in result.get("frames", []):
         # ffprobe can place decoded subtitle events here without stream_index.
@@ -145,13 +146,24 @@ def _packet_digest(probe, file, au_ordinal):
     return sha.hexdigest()
 
 
+def _audio_presentation_end(frames, stream, origin):
+    # A decoder can emit a full final AAC frame even when only part is presented
+    # by the container edit. Keep *all* decoded samples in hashes. Only the
+    # required picture coverage and track-end comparison use the presented end.
+    f = frames[-1]
+    decoded = int(f["nb_samples"]) / int(stream["sample_rate"])
+    visible = _n(f.get("duration_time"), _n(f.get("pkt_duration_time")))
+    return _frame_ts(f) - origin + (min(decoded, visible) if visible and visible > 0 else decoded)
+
+
 def _fingerprint(ffmpeg, probe, original, meta, vid, aud, tol, canonical=None):
     allframes = _frame_lists(probe, original)
     origin = _n(meta["format"].get("start_time"), 0)
     if canonical is None:
         canonical = [_canonical(s) for s in aud]
     audio = [(_asamples(allframes.get(s["index"], []), s, origin, tol),
-              _audio_hash(ffmpeg, original, s["index"], canonical[i]), _packet_digest(probe, original, i))
+              _audio_hash(ffmpeg, original, s["index"], canonical[i]), _packet_digest(probe, original, i),
+              _audio_presentation_end(allframes[s["index"]], s, origin))
              for i, s in enumerate(aud)]
     frame_times = None
     if vid:
@@ -179,8 +191,8 @@ def _verify(ffmpeg, probe, output, imeta, input_vid, input_aud, expected, tol):
         left_layout, right_layout = old_stream.get("channel_layout"), new_stream.get("channel_layout")
         if left_layout and right_layout and left_layout != right_layout:
             raise RenderError(f"第 {num} 条音轨声道映射改变，未交付。")
-        (left_count, left_gaps), left_sha, left_packets = old
-        (right_count, right_gaps), right_sha, right_packets = new
+        (left_count, left_gaps), left_sha, left_packets, source_end = old
+        (right_count, right_gaps), right_sha, right_packets, output_end = new
         if left_count != right_count or left_sha != right_sha:
             raise RenderError(f"第 {num} 条音轨解码样本与原版不一致，未交付。")
         if len(left_gaps) != len(right_gaps):
@@ -189,9 +201,10 @@ def _verify(ffmpeg, probe, output, imeta, input_vid, input_aud, expected, tol):
         for (left_sample, left_gap), (right_sample, right_gap) in zip(left_gaps, right_gaps):
             if abs(left_gap - right_gap) > tol or abs(left_sample - right_sample) / rate > tol:
                 raise RenderError(f"第 {num} 条音轨的播放时间偏移，未交付。")
+        if abs(source_end - output_end) > tol:
+            raise RenderError(f"第 {num} 条音轨的实际播放终点改变，未交付。")
         if expected_times is None:
-            last_time = right_gaps[-1][1] + right_count / rate
-            if times[-1] + 1 / 30 + tol < last_time:
+            if times[-1] + 1 / 30 + tol < output_end:
                 raise RenderError("教学画面时长未覆盖完整原音。")
         packet_match = packet_match and left_packets == right_packets
         audio_lengths.append(left_count)
@@ -211,6 +224,11 @@ def _verify(ffmpeg, probe, output, imeta, input_vid, input_aud, expected, tol):
         if max_delta > tol:
             raise RenderError(f"生成结果改变了源视频的画面节奏（偏差 {max_delta:.6f}s），未交付。")
     return dict(audioTracks=len(aud), samples=audio_lengths, decodedAudio="identical",
+                outputFrameCount=len(times), outputCanvas=[vid["width"], vid["height"]],
+                audioSampleRates=[int(s["sample_rate"]) for s in aud],
+                outputVideoCodec=vid.get("codec_name"), outputAudioCodecs=[s.get("codec_name") for s in aud],
+                decodedAudioSha256=[a[1] for a in actual],
+                audioPresentationEndSeconds=[round(a[3], 6) for a in actual],
                 audioPacketPayloadsIdentical=packet_match, originalVideoFrames=None if expected_times is None else len(times),
                 maxOriginalVideoFrameTimeDeltaSeconds=round(max_delta, 6), verificationToleranceSeconds=tol,
                 outputDurationDeltaSeconds=None if duration_delta is None else round(duration_delta, 6))
@@ -238,6 +256,20 @@ def _presentation_clock(frame_times, duration):
         # downward so framesync can see the overlay at the intended master PTS.
         return math.floor(pts*1_000_000+1e-6)
     return frame_tick
+
+
+def apply_verified_ticks(lesson, plan, cards, clock):
+    """Use one recording/frame clock for single, stacked, pane and lateral output."""
+    if hasattr(cards, "ticks"):
+        return cards
+    from video_cards import _TimedCardImages, stacked_events
+    if len(cards) != len(lesson["lines"]):
+        raise RenderError("图卡与课程卡号不对应，无法套用已核对的时间轴。")
+    events = stacked_events(lesson["lines"], plan.timed, clock)
+    result = _TimedCardImages(cards[current] for _, (current, _) in events)
+    result.ticks = [tick for tick, _ in events]
+    result.rate = 1_000_000 if clock is not None else 1000
+    return result
 
 
 def _cue_images(lesson, images, blank, folder, duration):
@@ -377,7 +409,7 @@ def _last_picture_timing(meta, vid, frame_times):
 
 
 def _encode(ffmpeg, original, dest, concat, vid, aud, width, height, pane, duration, mode,
-            *, poster=None, masks=(), mask_color="0x000000", last_picture=None):
+            *, poster=None, masks=(), mask_color="0x000000", last_picture=None, sample_rows=None):
     color = "0x131d31"
     cmd = [ffmpeg, "-hide_banner", "-loglevel", "error", "-nostdin", "-n", "-copyts", "-start_at_zero",
            "-protocol_whitelist", "file", "-i", str(original),
@@ -387,12 +419,18 @@ def _encode(ffmpeg, original, dest, concat, vid, aud, width, height, pane, durat
         # Neither compositing nor resizing may add, crop, skip, or retime a frame.
         picture_h = pane or height
         top = (f"[0:{vid['index']}]" + _cover_filter(masks, mask_color) +
-               f"scale={width}:{picture_h}:force_original_aspect_ratio=decrease:"
-               f"force_divisible_by=2:reset_sar=1,pad={width}:{picture_h}:(ow-iw)/2:(oh-ih)/2:{color}"
+               f"scale=w='max(2,trunc(min({width},{picture_h}*dar)/2)*2)':"
+               f"h='max(2,trunc(min({picture_h},{width}/dar)/2)*2)',setsar=1,"
+               f"pad={width}:{picture_h}:(ow-iw)/2:(oh-ih)/2:{color}"
                + (f",pad={width}:{height}:0:0:{color}" if pane else "") + "[base];")
     else:
         # Only synthetic picture stream gets 30 fps; neither audio nor MV does.
         frames = math.ceil(duration * 30 - SEC)
+        # A generated CFR canvas also needs an explicit last packet duration.
+        # FFmpeg 7 MP4 otherwise writes its final picture as a zero-time discard
+        # (e.g. 94 encoded pictures but 93 displayed for a 3.12 s poster).
+        # End precisely at the source presentation length, not at the next full tick.
+        last_picture = (frames-1, max(1/90000, min(1/30, duration-(frames-1)/30)))
         if poster:
             cmd.extend(["-protocol_whitelist", "file", "-loop", "1", "-framerate", "30", "-i", str(poster)])
             top = f"[2:v:0]trim=end_frame={frames},setpts=PTS-STARTPTS[base];"
@@ -400,6 +438,13 @@ def _encode(ffmpeg, original, dest, concat, vid, aud, width, height, pane, durat
             top = f"color=c={color}:size={width}x{height}:rate=30:duration={frames / 30:.9f}[base];"
     filt = top + (f"[base][1:v:0]overlay=x=0:y={pane}:shortest=1:"
                   "eof_action=pass:repeatlast=0:alpha=straight,format=yuv420p[out]")
+    if sample_rows is not None:
+        from review_render import frame_filter
+        # Same visual graph, master PTS, cards, masks and geometry as the actual export.
+        filt += ";[out]" + frame_filter(sample_rows) + "[sample]"
+        _run(cmd + ["-filter_complex",filt,"-map","[sample]","-an","-fps_mode:v","passthrough",
+                    "-frames:v",str(len(sample_rows)),"-threads:v","1",str(dest)])
+        return
     cmd.extend(["-filter_complex", filt, "-map", "[out]"])
     for s in aud:
         cmd += ["-map", f"0:{s['index']}"]
@@ -443,7 +488,17 @@ def _plan(output, audio, allow_fallback):
 def render(lesson_path, media, output, *, ffmpeg=None, ffprobe=None,
            width=1920, height=1080, container_strict=False, lyric_checklist=None,
            background_image=None, mv_layout="overlay", cover_lyrics=(), cover_color="#000000", card_box=None,
-           card_arrangement="auto", remove_burned_lyrics=False, preflight_only=False, use_layout_plan=None):
+           card_arrangement="auto", remove_burned_lyrics=False, preflight_only=False, use_layout_plan=None,
+           save_layout_plan=None, sample_dir=None, review_file=None, produced_list=None, song_name=None,
+           layout_exception=None):
+    from review_render import (digest, read_record, save_new, sampled_frames, make_samples,
+                               extract_from_file, load_review, check_encoded_frames)
+    if bool(save_layout_plan) != bool(sample_dir) or (save_layout_plan is not None and not preflight_only):
+        raise RenderError("--save-layout-plan and --sample-dir belong together with --preflight-only.")
+    if bool(produced_list) != bool(song_name):
+        raise RenderError("--produced-list and --song-name belong together.")
+    if preflight_only and (use_layout_plan or review_file or output or produced_list):
+        raise RenderError("Preflight and final delivery are separate; do not pass final-output options during preflight.")
     if lyric_checklist is None:
         raise RenderError("成片需要独立歌词核对清单（--lyric-checklist）。")
     lesson_file, checklist = check_path(lesson_path), check_path(lyric_checklist)
@@ -465,7 +520,15 @@ def render(lesson_path, media, output, *, ffmpeg=None, ffprobe=None,
     st = original.stat()
     identity = (st.st_size, st.st_mtime_ns, st.st_ino)
     try:
-        matched = check_lyric_coverage(lesson, checklist, original, teachable)
+        timing_audit = {}
+        matched = check_lyric_coverage(lesson, checklist, original, teachable, audit=timing_audit)
+        if not preflight_only:
+            require_delivery_timing(timing_audit)
+        elif timing_audit["unresolvedOverlaps"]:
+            # A draft can still measure the layout; don't invent a release time.
+            # The evidence report remains preview-only and a real export fails above.
+            for row in lesson["lines"]:
+                row.pop("vocalOverlap", None)
     except CoverageError as exc:
         raise RenderError(str(exc)) from exc
     ffmpeg, ffprobe = _local(ffmpeg, "ffmpeg"), _local(ffprobe, "ffprobe")
@@ -475,6 +538,12 @@ def render(lesson_path, media, output, *, ffmpeg=None, ffprobe=None,
         raise RenderError("输入未发现原始音轨；无法交付边听边学视频。")
     if mv_layout not in {"overlay", "pane"}:
         raise RenderError("MV 版式只能使用 overlay（叠加）或 pane（独立区）。")
+    if mv_layout == "pane" and not (isinstance(layout_exception,str) and 8 <= len(layout_exception.strip()) <= 1000):
+        raise RenderError("pane requires explicit user authorization: keep the full-source overlay unless the user "
+                          "specifically requested a smaller picture. Only then record the actual request with "
+                          "--layout-exception TEXT during both preflight and final; never invent approval.")
+    if layout_exception is not None and mv_layout != "pane":
+        raise RenderError("--layout-exception is only for an explicitly requested reduced-source pane.")
     if not isinstance(cover_color, str) or not re.fullmatch(r"#[0-9a-fA-F]{6}", cover_color):
         raise RenderError("遮挡填色使用 #RRGGBB，且始终不透明。")
     cover_lyrics = cover_lyrics or ()
@@ -493,7 +562,7 @@ def render(lesson_path, media, output, *, ffmpeg=None, ffprobe=None,
     video_mode = mv_layout if vid else ("poster" if picture else "plain")
     translucent = video_mode in {"overlay", "poster"}
     if card_arrangement not in {"stacked", "side-by-side", "auto", "single"}:
-        raise RenderError("教学卡排布只能使用 stacked（上下）或 side-by-side（左右）。")
+        raise RenderError("教学卡排布可用 auto、single、stacked 或 side-by-side。")
     lateral = card_arrangement == "side-by-side"
     if lateral and not translucent:
         raise RenderError("左右排布仅用于带背景图或 MV 叠加版式。")
@@ -525,24 +594,32 @@ def render(lesson_path, media, output, *, ffmpeg=None, ffprobe=None,
     style = {"transparent":translucent, "overlay_box":box, "arrangement":card_arrangement,
              "static_poster":video_mode == "poster"}
     plan = plan_cards(lesson, width=width, height=height-pane, **style)
+    plan.report["timingEvidence"] = timing_audit
+    if "cardTiming" not in plan.report:
+        counts = {}
+        changes = stacked_events(lesson["lines"], plan.timed, stats=counts)
+        plan.report["cardTiming"] = dict(counts, policy="current-card-on-verified-cue",
+                                         contentStates=len(changes), presentationFrame="first-at-or-after")
+    if not timing_audit["deliveryReady"]:
+        plan.report["cardTiming"]["timingAssurance"] = "layout-preview-only"
     # Bind the validated session inputs without recording filenames or content.
-    def file_digest(path):
-        h = hashlib.sha256()
-        with path.open("rb") as f:
-            for chunk in iter(lambda:f.read(1024*1024), b""):
-                h.update(chunk)
-        return h.hexdigest()
-    binding = [plan.report["planId"],file_digest(checklist),file_digest(picture) if picture else None,
-               video_mode,width,height,masks,cover_color]
+    binding = [plan.report["planId"],digest(lesson_file),digest(checklist),digest(picture) if picture else None,
+               video_mode,width,height,masks,cover_color,layout_exception]
     plan.report["planId"] = hashlib.sha256(json.dumps(binding).encode()).hexdigest()
-    if use_layout_plan is not None:
-        with check_path(use_layout_plan).open("rb") as f:
-            raw = f.read(8*1024*1024+1)
-        if len(raw)>8*1024*1024:
-            raise RenderError("Preflight report is too large.")
-        old = json.loads(raw.decode("utf-8-sig"))
-        if not isinstance(old,dict) or old.get("layoutPlan") != plan.report:
-            raise RenderError("Layout preflight changed; review a fresh whole-song plan before rendering.")
+    locked, locked_sha = read_record(use_layout_plan) if use_layout_plan is not None else (None,None)
+    if use_layout_plan is not None and (not isinstance(locked,dict) or locked.get("layoutPlan") != plan.report):
+        raise RenderError("Layout preflight changed; review a fresh whole-song plan before rendering.")
+
+    def make_concat(temp, frame_times):
+        clock = _presentation_clock(frame_times,duration)
+        cards = render_cards(lesson, temp, width=width, height=height-pane, prepared=plan,
+                             frame_clock=clock, **style)
+        cards = apply_verified_ticks(lesson,plan,cards,clock)
+        return _cue_images(lesson,cards,None,temp,duration), cards
+
+    def review_rows(frame_times):
+        events=stacked_events(lesson["lines"],plan.timed,_presentation_clock(frame_times,duration))
+        return sampled_frames(lesson,plan,events,frame_times,duration)
     if preflight_only:
         ft = None
         if vid:
@@ -550,27 +627,51 @@ def render(lesson_path, media, output, *, ffmpeg=None, ffprobe=None,
             ft = [_frame_ts(f)-origin for f in _frame_lists(ffprobe,original).get(vid["index"],[])]
         try:
             check_timeline(lesson["lines"], duration, ft)
-            if plan.report["selectedMode"] == "stacked":
-                stacked_events(lesson["lines"], plan.timed, _presentation_clock(ft,duration))
+            stacked_events(lesson["lines"], plan.timed, _presentation_clock(ft,duration))
         except CoverageError as exc:
             raise RenderError(str(exc)) from exc
-        return {"preflightOnly":True,"layoutPlan":plan.report,"visualMode":video_mode,
-                "cardArrangement":plan.report["selectedMode"],"lyricChecklistOccurrences":matched}
-    unverified = plan.report.get("cardTiming", {}).get("previewOnlyCards", [])
-    if unverified:
-        raise RenderError("Cannot export stacked cards without recording-bound cues: " +
-                          ", ".join(map(str, unverified)) +
-                          ". Review firstWordStart/firstWordEvidence or verifiedStart/verifiedEnd "
-                          "in this recording's checklist; use --preflight-only to inspect the layout.")
+        summary = {"preflightOnly":True,"layoutPlan":plan.report,"visualMode":video_mode,
+                   "cardArrangement":plan.report["selectedMode"],"lyricChecklistOccurrences":matched,
+                   "coverRects":[list(rect) for rect in masks], "coverColor":cover_color,
+                   "cardBox":list(box) if box else None,"userRequestedPane":video_mode=="pane"}
+        if save_layout_plan is not None:
+            dest = check_path(save_layout_plan)
+            if dest.exists() or not dest.parent.is_dir():
+                raise RenderError("Use a new plan filename in an existing directory.")
+            rows = review_rows(ft)
+            def images(out, rows):
+                with tempfile.TemporaryDirectory(dir=out) as tmp:
+                    work = Path(tmp)
+                    concat,_ = make_concat(work,ft)
+                    poster = _poster_canvas(picture,work/"poster.png",width,height) if picture else None
+                    _encode(ffmpeg,original,out/"preview-%03d.png",concat,vid,aud,width,height,pane,duration,"copy",
+                            poster=poster,masks=masks,mask_color="0x"+cover_color[1:],sample_rows=rows)
+                    if vid:
+                        extract_from_file(ffmpeg,original,"0:"+str(vid["index"]),rows,out/"source")
+                    else:
+                        from PIL import Image
+                        bg = Image.open(poster).convert("RGB") if poster else Image.new("RGB",(width,height),"#131d31")
+                        with bg:
+                            bg.thumbnail((960,height),Image.Resampling.LANCZOS)
+                            bg.save(out/"source-001.png")
+                        for n in range(2,len(rows)+1):
+                            shutil.copyfile(out/"source-001.png",out/f"source-{n:03d}.png")
+            make_samples(sample_dir,summary,rows,images)
+            save_new(dest,summary)
+        return summary
     # Decide and log before the expensive timeline fingerprint and MP4 production.
     print("Song layout locked: %s (%s)" % (plan.report["selectedMode"],plan.report["reason"]),
           file=sys.stderr,flush=True)
+    if locked is None:
+        raise RenderError("Final export requires a reviewed locked plan: --preflight-only --save-layout-plan PLAN --sample-dir NEW_DIR; then --use-layout-plan PLAN --review-file NEW_DIR/review.json.")
     time_tol = 0.002
     expected = _fingerprint(ffmpeg, ffprobe, original, meta, vid, aud, time_tol)
     try:
         check_timeline(lesson["lines"], duration, expected[1])
+        stacked_events(lesson["lines"], plan.timed, _presentation_clock(expected[1], duration))
     except CoverageError as exc:
         raise RenderError(str(exc)) from exc
+    rows, reviewed_images, review_sha = load_review(locked,review_file,review_rows(expected[1]))
     last_picture = _last_picture_timing(meta, vid, expected[1])
     reasons = []
     sequence = list(_plan(output, aud, not container_strict))
@@ -578,11 +679,7 @@ def render(lesson_path, media, output, *, ffmpeg=None, ffprobe=None,
         temp = Path(scratch)
         selected_box = box
         poster = _poster_canvas(picture, temp / "poster.png", width, height) if picture else None
-        cards = render_cards(lesson, temp, width=width, height=height-pane, prepared=plan,
-                             frame_clock=_presentation_clock(expected[1],duration), **style)
-        if not hasattr(cards,"ticks") and len(cards) != len(lesson["lines"]):
-            raise RenderError("图卡数与歌词行数不同，未生成。")
-        concat = _cue_images(lesson, cards, None, temp, duration)
+        concat, cards = make_concat(temp,expected[1])
         for ext, mode in sequence:
             final = output.with_suffix(ext)
             if final.exists():
@@ -593,32 +690,19 @@ def render(lesson_path, media, output, *, ffmpeg=None, ffprobe=None,
                 _encode(ffmpeg, original, candidate, concat, vid, aud, width, height, pane, duration, mode,
                         poster=poster, masks=masks, mask_color="0x" + cover_color[1:], last_picture=last_picture)
                 report = _verify(ffmpeg, ffprobe, candidate, meta, vid, aud, expected, time_tol)
+                if report.get("outputCanvas")!=[width,height]:
+                    raise RenderError("Encoded canvas differs from locked size; not delivered.")
+                sample_audit=check_encoded_frames(ffmpeg,candidate,rows,reviewed_images,temp)
                 now = original.stat()
                 if identity != (now.st_size, now.st_mtime_ns, now.st_ino):
                     raise RenderError("处理期间原始媒体发生变化，未交付。")
             except (OSError, RenderError) as exc:
                 reasons.append(f"{ext}/{mode}：{exc}")
                 continue
-            # Candidate is on the same volume. Creating a hard link publishes
-            # it without a race against overwriting an existing file, then the
-            # scratch tree removal merely unlinks this successfully verified copy.
-            try:
-                os.link(candidate, final)
-            except OSError:
-                # Removable media may not allow hard links (e.g. exFAT).
-                made = False
-                try:
-                    with candidate.open("rb") as srcf, final.open("xb") as outf:
-                        made = True
-                        shutil.copyfileobj(srcf, outf, 1024 * 1024)
-                except BaseException:
-                    if made:
-                        final.unlink(missing_ok=True)
-                    raise
-            return {"output": str(final), "container": ext[1:], "audioMode": mode,
+            reportdict = {"output": str(final), "container": ext[1:], "audioMode": mode,
                     "untimedLinesNotDisplayed": 0, "unreviewedLinesNotDisplayed": 0,
                     "displayedTeachingLines": sum(plan.timed),
-                    "cardDisplay": ("current-top-next-bottom-no-animation" if hasattr(cards,"ticks")
+                    "cardDisplay": ("current-top-next-bottom-no-animation" if plan.report["selectedMode"] == "stacked"
                                     else "hold-until-next-onset"),
                     "lyricChecklistOccurrences": matched, "lyricCoverage": "complete-against-checklist",
                     "inputMainVideoPreserved": vid is not None, "visualMode": video_mode,
@@ -632,7 +716,10 @@ def render(lesson_path, media, output, *, ffmpeg=None, ffprobe=None,
                                      ("auto-face-guard" if auto_box and selected_box is not None else
                                       "visualSafetyUnverified")),
                     "selectedCardBox": selected_box,
-                    **report}
+                    "sampleAudit":sample_audit, "reviewedPlanSha256":locked_sha,
+                    "reviewFileSha256":review_sha, **report}
+            from release_delivery import deliver
+            return deliver(candidate,final,reportdict,produced_list=produced_list,song_name=song_name)
     raise RenderError("没有得到通过原音/时间核验的成片：\n" + "\n".join(reasons))
 
 
@@ -643,15 +730,21 @@ def main(argv=None):
     p.add_argument("--lyric-checklist", type=Path, help="成片必需：独立核对的同版全量歌词 JSON")
     p.add_argument("--preflight-only",action="store_true",help="Measure every teaching card and print the whole-song layout plan without encoding.")
     p.add_argument("--use-layout-plan",type=Path, help="Require the complete saved JSON preflight to match before encoding.")
+    p.add_argument("--save-layout-plan",type=Path,help="Write new plan file atomically; use with --preflight-only --sample-dir.")
+    p.add_argument("--sample-dir",type=Path,help="New directory for paired source and actual composited PNGs and review.json.")
+    p.add_argument("--review-file",type=Path,help="Reviewed sample evidence for the exact locked plan.")
+    p.add_argument("--produced-list",type=Path,help="Requested song ledger (append only after verified delivery).")
+    p.add_argument("--song-name",help="Name to append to --produced-list after delivery.")
     p.add_argument("--output", type=Path, help="新输出名 .mp4（必要时自动改用 .mkv）或 .mkv")
     p.add_argument("--background-image", type=Path, help="纯音频可指定本地静态背景图")
-    p.add_argument("--mv-layout", choices=("overlay", "pane"), default="overlay", help="MV 原画叠加（默认）或独立教学区")
+    p.add_argument("--mv-layout", choices=("overlay", "pane"), default="overlay", help="默认 overlay 全幅叠加；pane 仅用于用户明确要求的例外。")
+    p.add_argument("--layout-exception",help="仅 --mv-layout pane：记录用户本次明确接受原画缩小的原意；不可由代理代为授权。")
     p.add_argument("--cover-lyrics", action="append", default=[], metavar="X,Y,W,H", help="不透明遮住旧烧录字幕，可多次使用；坐标按原画面 0–1 归一")
     p.add_argument("--cover-color", default="#000000", metavar="#RRGGBB", help="旧字幕遮挡填色，默认黑色")
     p.add_argument("--card-box", metavar="X,Y,W,H", help="教学卡活动区域，坐标按输出画布 0–1 归一")
     p.add_argument("--remove-burned-lyrics", action="store_true")
     p.add_argument("--card-arrangement", choices=("auto", "single", "stacked", "side-by-side"), default="auto",
-                   help="教学卡上下（默认）或左右排布（仅背景图 / MV 叠加）")
+                   help="默认 auto 全曲选单/双表；若用户明确指定，可用 single、stacked 或 side-by-side。")
     p.add_argument("--strict-container", action="store_true", help="不允许自动从 MP4 改用 MKV")
     p.add_argument("--width", type=int, default=1920)
     p.add_argument("--height", type=int, default=1080)
@@ -665,7 +758,12 @@ def main(argv=None):
                         background_image=args.background_image, mv_layout=args.mv_layout,
                         cover_lyrics=args.cover_lyrics, cover_color=args.cover_color, card_box=args.card_box,
                         card_arrangement=args.card_arrangement, remove_burned_lyrics=args.remove_burned_lyrics,
-                        preflight_only=args.preflight_only, use_layout_plan=args.use_layout_plan)
+                        preflight_only=args.preflight_only, use_layout_plan=args.use_layout_plan,
+                        save_layout_plan=args.save_layout_plan,sample_dir=args.sample_dir,review_file=args.review_file,
+                        produced_list=args.produced_list,song_name=args.song_name,layout_exception=args.layout_exception)
+    except RegistrationPending as exc:
+        print(json.dumps(exc.result, ensure_ascii=True))
+        p.exit(3, str(exc) + "\n")
     except (OSError, ValueError, ImportError, subprocess.SubprocessError) as exc:
         p.exit(2, f"没有交付视频：{exc}\n")
     print(json.dumps(report, ensure_ascii=False))

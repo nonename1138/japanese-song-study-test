@@ -17,6 +17,7 @@ ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS = Path(os.getenv("JAPANESE_STUDY_QA_SCRIPTS", ROOT / "scripts"))
 sys.path.insert(0, str(SCRIPTS))
 from render_video import _cue_images, RenderError
+from workflow_fixture import checked_cli
 from lyric_fixture import write_checklist
 
 
@@ -101,8 +102,10 @@ class CLIDecodedFrames(unittest.TestCase):
                   "-af","volume=0:enable='between(t,0.8,1.5)+gte(t,2.65)'","-c:a","aac",src])
             original = hashlib.sha256(src.read_bytes()).digest()
             evidence = write_checklist(folder/'evidence.json',src,('窓','自転車','野菜'),[(.423,.762),(1.617,1.800),(2.423,2.59)])
-            result = json.loads(call([sys.executable,"-B",SCRIPTS/"render_video.py",raw,src,
-                                      "--card-arrangement",arrangement,"--output",dst,"--width","1280","--height","720", "--lyric-checklist",evidence]))
+            rendered = checked_cli([sys.executable,"-B",SCRIPTS/"render_video.py",raw,src,
+                                      "--card-arrangement",arrangement,"--output",dst,"--width","1280","--height","720", "--lyric-checklist",evidence])
+            self.assertEqual(rendered.returncode, 0, rendered.stderr)
+            result = json.loads(rendered.stdout)
             output = Path(result["output"])
             self.assertTrue(output.is_file())
             self.assertEqual(result["audioMode"],"copy")

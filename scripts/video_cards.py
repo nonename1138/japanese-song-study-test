@@ -762,7 +762,7 @@ def plan_cards(lesson, *, width, height, transparent=False, overlay_box=None, ar
             # Do not silently downgrade a truly alternating song to single,
             # or degrade the defining visual style during production.
             raise CardError(f"Whole-song {mode} preflight does not fit. Enlarge "
-                            f"the teaching area or explicitly choose single: {exc}") from exc
+                            f"the readable overlay area, condense annotations, or split long cards and recheck the recording; do not switch modes merely to bypass a failed layout: {exc}") from exc
         layouts, widths = paired_layouts, paired_widths
     # Choose the mode using the unmodified, natural card measurements above.
     # Then lock the physical width to the largest split card in the FINAL rail.
@@ -779,7 +779,7 @@ def plan_cards(lesson, *, width, height, transparent=False, overlay_box=None, ar
         fixed_layouts.append((line,geometry_layout))
     layouts = fixed_layouts
     widths = [locked if ok else None for ok in timed]
-    report = {"schemaVersion":1,"plannerVersion":"1.6.7-test.2","atomicTextRows":["kana","surface"],
+    report = {"schemaVersion":1,"plannerVersion":"1.6.7-test.3","atomicTextRows":["kana","surface"],
               "widthPolicy":"widest-split-card-in-selected-mode","fixedTableWidth":locked,
               "selectedNaturalWidths":natural_widths,"widestCardNumbers":widest_rows,
               "finalCardFontPx":[layout[1][0] if layout else None for layout in layouts],"requestedMode":arrangement,
@@ -794,8 +794,21 @@ def plan_cards(lesson, *, width, height, transparent=False, overlay_box=None, ar
     # Bind all measured & printed content, timings, geometry/options and actual
     # font identity; do not put lyrics or local paths in the shareable report.
     enc = lambda x: json.dumps(x,ensure_ascii=True,sort_keys=True,separators=(",",":")).encode()
-    fonts = [(Path(font_path(lang)[0]).name,font_path(lang)[1],font(lang,20).getname())
-             for lang in ("ja","zh")]
+    # Metric/name equality does not imply glyph equality (e.g. two modified TTCs).
+    # Read each actual file once per plan, even when both locales share its collection.
+    digests = {}
+    fonts = []
+    for lang in ("ja","zh"):
+        path, index = font_path(lang)
+        if path not in digests:
+            hash_ = hashlib.sha256()
+            with Path(path).open("rb") as src:
+                for chunk in iter(lambda: src.read(1024*1024), b""):
+                    hash_.update(chunk)
+            digests[path] = hash_.hexdigest()
+        fonts.append([lang, Path(path).name, index, font(lang,20).getname(), digests[path]])
+    report["fontFiles"] = [{"language":lang, "collectionIndex":index, "sha256":digest}
+                           for lang, _, index, _, digest in fonts]
     actual = [[w,layout[1]] for w,layout in zip(widths,layouts) if layout]
     report["planId"] = hashlib.sha256(enc([report,lesson,actual,fonts])).hexdigest()
     return CardPlan(report, chosen, layouts, widths, timed)

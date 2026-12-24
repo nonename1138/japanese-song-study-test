@@ -9,6 +9,7 @@ import sys
 import tempfile
 import unittest
 
+from workflow_fixture import checked_cli
 from lyric_fixture import write_json
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -121,9 +122,10 @@ class AudioOnlyPreparationCLI(unittest.TestCase):
                           "translation":cn,"tokens":[{"surface":text,"romaji":"fixture","kana":kana,
                                                      "grammar":"原创测试","meaning":cn}]})
         content=write_json(self.directory/"cards.json",{"title":"Synthetic gate test","lines":cards})
-        p=self.command([sys.executable,"-B",SCRIPTS/"render_video.py",content,self.media,
+        p=checked_cli([sys.executable,"-B",SCRIPTS/"render_video.py",content,self.media,
                         "--lyric-checklist",self.proof,"--output",self.directory/"study.mp4",
-                        "--width","1280","--height","720"])
+                        "--width","1280","--height","720"], encoding="utf8")
+        self.assertEqual(p.returncode, 0, p.stderr)
         result=json.loads(p.stdout)
         self.assertEqual(result["lyricCoverage"],"complete-against-checklist")
         self.assertEqual(result["decodedAudio"],"identical")

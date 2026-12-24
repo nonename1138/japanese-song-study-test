@@ -10,6 +10,7 @@ import unittest
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 from render_video import _asamples, _canonical, _cue_images, render, RenderError
+from workflow_fixture import checked_api
 from lyric_fixture import ORIGINAL_FIXTURE_TEXTS, write_checklist
 try:
     import PIL
@@ -87,8 +88,8 @@ class ContinuousVideoTests(unittest.TestCase):
         source=self.path/"Original # 日本語.wav"
         self.gen(source,"-f","lavfi","-i","sine=frequency=742:sample_rate=48000:duration=2.18","-c:a","pcm_s16le")
         before=source.read_bytes()
-        checklist=write_checklist(self.path/'independent-evidence.json',source,ORIGINAL_FIXTURE_TEXTS)
-        out=render(self.lesson,source,self.path/"Study # 語彙.mp4",width=1280,height=720,lyric_checklist=checklist)
+        checklist=write_checklist(self.path/'independent-evidence.json',source,ORIGINAL_FIXTURE_TEXTS,[(.40,.85),(1.15,1.65)])
+        out=checked_api(self.lesson,source,self.path/"Study # 語彙.mp4",width=1280,height=720,lyric_checklist=checklist)
         self.assertEqual(out["decodedAudio"],"identical")
         self.assertEqual(out["samples"],[104640])
         self.assertLessEqual(out["outputDurationDeltaSeconds"],.0354)
@@ -107,8 +108,8 @@ class ContinuousVideoTests(unittest.TestCase):
                  "-f","lavfi","-i","sine=frequency=900:sample_rate=48000:duration=2.6",
                  "-map","0:v","-map","1:a","-map","2:a","-c:v","libx264","-c:a","aac")
         before=source.read_bytes()
-        checklist=write_checklist(self.path/'independent-evidence.json',source,ORIGINAL_FIXTURE_TEXTS)
-        out=render(self.lesson,source,self.path/"Video study.mp4",width=1920,height=1080,lyric_checklist=checklist)
+        checklist=write_checklist(self.path/'independent-evidence.json',source,ORIGINAL_FIXTURE_TEXTS,[(.40,.85),(1.15,1.65)])
+        out=checked_api(self.lesson,source,self.path/"Video study.mp4",width=1920,height=1080,lyric_checklist=checklist)
         self.assertEqual(out["originalVideoFrames"],30)
         self.assertEqual(out["audioTracks"],2)
         self.assertEqual(out["audioMode"],"copy")

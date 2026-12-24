@@ -22,18 +22,25 @@ def _fail(message):
     raise CoverageError(f"歌词全量校验失败：{message}")
 
 
-def _reference(path):
+def _reference(path, review_pending=None):
     with Path(path).open("rb") as handle:
         data = handle.read(MAX_JSON_BYTES + 1)
     if len(data) > MAX_JSON_BYTES:
         _fail("独立核对清单不能超过 16 MiB。")
-    return parse_reference(json.loads(data.decode("utf-8-sig"), object_pairs_hook=_unique))
+    return parse_reference(json.loads(data.decode("utf-8-sig"), object_pairs_hook=_unique),
+                           review_pending=review_pending)
 
 
-def parse_reference(ref):
+def parse_reference(ref, *, review_pending=None):
     """Validate an in-memory checklist before writing it, or after reading it."""
     if not isinstance(ref, dict) or type(ref.get("schemaVersion")) is not int or ref["schemaVersion"] != 1:
         _fail("独立核对清单的 schemaVersion 必须为 1。")
+    # Older recording-bound manifests omit the review envelope. When one is
+    # present, never ignore its explicit "draft/unresolved" in favor of numbers.
+    pending = review_pending if review_pending is not None else []
+    if (("reviewStatus" in ref and ref["reviewStatus"] != "complete") or
+            ("unresolved" in ref and ref["unresolved"] != [])):
+        pending.append("checklist")
     words(ref, "recording", "核对清单", 320)
     sig = ref.get("mediaSha256")
     if not isinstance(sig, str) or not SHA256.fullmatch(sig):
@@ -41,7 +48,8 @@ def parse_reference(ref):
     source = ref.get("source")
     if not isinstance(source, dict) or not isinstance(source.get("type"), str) or source["type"] not in SOURCES:
         _fail("请在核对清单写明已核实的歌词来源类型。")
-    words(source, "reference", "核对清单来源", 2048)
+    if not _evidence(words(source, "reference", "核对清单来源", 2048)):
+        _fail("核对清单需要可追溯的来源说明，不能填写占位符。")
     items = ref.get("occurrences")
     if not isinstance(items, list) or not 1 <= len(items) <= 8000:
         _fail("核对清单需要按实唱顺序排列 1–8000 个出现条目。")
@@ -56,6 +64,9 @@ def parse_reference(ref):
         if key in ids:
             _fail(f"核对清单 id 重复：{key}；副歌每次出现也必须有各自的 id。")
         ids.add(key)
+        if (("status" in item and str(item["status"]).strip().lower() not in (CONFIRMED - {""}) | {"complete", "checked"}) or
+                ("unresolved" in item and item["unresolved"] != [])):
+            pending.append(key)
         body = surface_key(words(item, "text", f"核对清单 {key}"))
         if not _meaningful(body):
             _fail(f"核对清单 {key} 没有可核对的正文。")
@@ -68,7 +79,7 @@ def parse_reference(ref):
             last_verified_end = b
         release = item.get("vocalEnd")
         if "vocalEnd" in item or "vocalEndEvidence" in item:
-            if not number(release) or not _meaningful(words(item, "vocalEndEvidence", key, 2048)):
+            if not number(release) or not _evidence(words(item, "vocalEndEvidence", key, 2048)):
                 _fail(f"{key}: vocalEnd requires a measured recording-specific release and evidence.")
             if timing is not None and release <= item["verifiedStart"]:
                 _fail(f"{key}: vocalEnd is not after the onset.")
@@ -77,8 +88,10 @@ def parse_reference(ref):
         first = item.get("firstWordStart")
         if "firstWordStart" in item or "firstWordEvidence" in item:
             if (not number(first) or first < 0 or first <= last_first_word or
-                    not _meaningful(words(item, "firstWordEvidence", key, 2048))):
+                    not _evidence(words(item, "firstWordEvidence", key, 2048))):
                 _fail(f"{key}: firstWordStart requires ordered recording-specific first-word evidence.")
+            if timing is not None and not item["verifiedStart"] <= first < item["verifiedEnd"]:
+                _fail(f"{key}: firstWordStart must fall inside the independently reviewed occurrence.")
             last_first_word = first
         kind = item.get("vocalEndKind")
         if "vocalEndKind" in item and (kind != "sustained-vocal-release" or release is None):
@@ -97,12 +110,12 @@ def parse_reference(ref):
             marks = []
             for fragment in fragment_words:
                 if (not isinstance(fragment, dict) or not number(fragment.get("start")) or fragment["start"] < 0
-                        or not _meaningful(words(fragment, "evidence", key, 2048))
+                        or not _evidence(words(fragment, "evidence", key, 2048))
                         or (marks and fragment["start"] <= marks[-1])):
                     _fail(f"{key}: fragmentFirstWords requires ordered, evidenced sung onsets.")
                 marks.append(fragment["start"])
-            if timing is not None and marks[-1] >= item["verifiedEnd"]:
-                _fail(f"{key}: last fragment onset must precede its reviewed ending.")
+            if timing is not None and not (item["verifiedStart"] <= marks[0] <= marks[-1] < item["verifiedEnd"]):
+                _fail(f"{key}: fragment onsets must lie inside the reviewed occurrence.")
             if first is not None and marks[0] != first:
                 _fail(f"{key}: first fragment conflicts with firstWordStart.")
             fragment_words = marks
@@ -122,9 +135,33 @@ def _meaningful(value):
     return any(ch.isalnum() for ch in value)
 
 
-def check_lyric_coverage(lesson, checklist, media, teachable):
+def _evidence(value):
+    # Reject explicit placeholders, not a heuristic "truth score" for free text.
+    # A tool cannot establish by itself that a person really reviewed this audio.
+    return _meaningful(value) and value.strip(" .…?？。").casefold() not in {
+        "tbd", "todo", "n/a", "none", "unknown", "unverified", "待核", "待核对", "未知",
+        "未核实", "未核对", "无法确定", "不确定", "占位",
+    }
+
+
+def require_delivery_timing(audit):
+    """Run for every formal export, before the renderer can branch by visual mode."""
+    if not audit.get("deliveryReady"):
+        def brief(name):
+            entries = audit.get(name, [])
+            return ", ".join(map(str, entries[:8])) + (" …" if len(entries) > 8 else "")
+        _fail("Missing recording-bound timing evidence. "
+              f"缺独立 verifiedStart/verifiedEnd: {brief('missingRangeOccurrences') or '无'}；"
+              f"缺查证的起唱时点（卡号）: {brief('missingOnsetCards') or '无'}；"
+              f"尾音交叠未解决: {brief('unresolvedOverlaps') or '无'}；"
+              f"审查标记仍未完成: {brief('pendingReviews') or '无'}。"
+              "请在原录音上独立核对、补回清单，再预排；不要复制课程时码或改版式绕过。")
+
+
+def check_lyric_coverage(lesson, checklist, media, teachable, *, audit=None):
     """Verify one ordered, complete partition of the independent reference."""
-    sig, expected = _reference(checklist)
+    pending = []
+    sig, expected = _reference(checklist, pending)
     groups = []
     for i, line in enumerate(lesson["lines"], 1):
         key = line.get("occurrenceId")
@@ -161,12 +198,12 @@ def check_lyric_coverage(lesson, checklist, media, teachable):
             if len(fragment_words) != len(fragments):
                 _fail(f"{key}: fragmentFirstWords count does not match the final split.")
             for j, mark in enumerate(fragment_words):
-                if mark >= fragments[j][2] or (j and mark < fragments[j-1][2]):
+                if not fragments[j][1] <= mark < fragments[j][2]:
                     _fail(f"{key}: fragment onset crosses a different teaching interval.")
                 timing_marks.setdefault(beginning+j, {})["firstWordStart"] = mark
         if first is not None:
-            if len(fragments) > 1 and first >= fragments[1][1]:
-                _fail(f"{key}: sung first word reaches the second fragment; review the split.")
+            if not fragments[0][1] <= first < fragments[0][2]:
+                _fail(f"{key}: sung first word falls outside the first teaching fragment; review the split.")
             timing_marks.setdefault(beginning, {})["firstWordStart"] = first
         if overlap:
             timing_marks.setdefault(index, {})["vocalOverlap"] = overlap
@@ -188,6 +225,29 @@ def check_lyric_coverage(lesson, checklist, media, teachable):
                       "firstWordStart", "firstWordEvidence", "reviewedCueStart"):
             row.pop(field, None)
         row.update(timing_marks.get(i, {}))
+    if audit is not None:
+        missing_ranges = [key for key, _, span, *_ in expected if span is None]
+        missing_onsets = []
+        unresolved = []
+        first_count = reviewed_count = 0
+        for i, row in enumerate(lesson["lines"], 1):
+            if "firstWordStart" in row:
+                first_count += 1
+            elif "reviewedCueStart" in row:
+                reviewed_count += 1
+            else:
+                missing_onsets.append(i)
+            if row.get("vocalOverlap") == "unresolved":
+                unresolved.append(row["occurrenceId"])
+        ready = not (missing_ranges or missing_onsets or unresolved or pending)
+        audit.clear()
+        audit.update(mediaSha256=sig, occurrences=len(expected),
+                     verifiedRangeOccurrences=len(expected) - len(missing_ranges),
+                     firstWordCards=first_count, reviewedOnlyCards=reviewed_count,
+                     missingRangeOccurrences=missing_ranges, missingOnsetCards=missing_onsets,
+                     unresolvedOverlaps=unresolved, pendingReviews=pending, deliveryReady=ready,
+                     timingAssurance=("layout-preview-only" if not ready else
+                                      "reviewed-cue-fallback" if reviewed_count else "first-word-verified"))
     return len(expected)
 
 

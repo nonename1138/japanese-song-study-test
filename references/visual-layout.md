@@ -16,23 +16,13 @@
 
 ## 参数
 
-`--background-image` 用于纯音频加海报；MV 原画可用 `--mv-layout overlay`，无法兼顾必要画面的场合可选 `pane`。`--card-arrangement auto|single|stacked|side-by-side` 选择布局。需固定经检查的区域时，`--card-box X,Y,W,H` 以输出画布宽高的 0–1 比例表示；这不是原素材坐标。旧字幕局部盖板使用 `--cover-lyrics X,Y,W,H`，按原图坐标；`--remove-burned-lyrics` 的结果同样须实际验收。
+`--background-image` 用于纯音频加海报；正式 MV 按 `--mv-layout overlay` 保留整幅原画；不要把 `pane` 当作空间不足时的备选。本实验以 `--card-arrangement auto` 作全曲预排；交付的单表／双表分别为 `single`、`stacked`，不在中途改成左右一栏。需固定经检查的区域时，`--card-box X,Y,W,H` 以输出画布宽高的 0–1 比例表示；这不是原素材坐标。旧字幕局部盖板使用 `--cover-lyrics X,Y,W,H`，按原图归一化坐标；不要把 `--remove-burned-lyrics` 当字幕自动检测：它使用预设遮盖区。实测旧字边界与预设不一致，就明确给出局部遮盖矩形并逐张复查。
 
 ## 分步预排与导出
 
-以下是 PowerShell 示例。第一次调用仅返回预排报告，不编码视频；请用和正式导出相同的课程、媒体、清单、画幅、字体和海报等参数。
+见[执行与交付](production.md)。`layoutPlan.selectedMode` 是全曲选型，`reason` 解释原因；`poster_readable_pair` 表示海报上的两表可读，`layoutPlan.metrics.posterPreference` 提供依据。用 `selectedNaturalWidths` 和 `widestCardNumbers` 对照 `fixedTableWidth`，不要用冻结后的等宽数列反推原来的长短变化。预排报告不是歌词完整性证明。课程、清单、字体、海报、布局区或遮盖区改变后，重出预排和样张，再用新方案编码。
 
-```powershell
-python scripts/render_video.py lesson.json song.m4a --background-image poster.jpg --lyric-checklist lyric-checklist.json --preflight-only | Out-File -Encoding utf8 plan.json
-```
-
-查看 `layoutPlan` 的 `selectedMode` 和 `reason`，据此确认全曲使用单表（`single`）还是上下双表（`stacked`）。其中 `poster_readable_pair` 表示长短差异不足以单独定案，但海报上的两表可以清楚排开；`layoutPlan.metrics.posterPreference` 提供海报偏好的依据。在 `layoutPlan` 中，用 `selectedNaturalWidths` 的有效测量值与 `fixedTableWidth` 对照；`widestCardNumbers` 列出决定外宽的卡号。双表的 `cardTiming.timingAssurance` 区分首词已核实、保守回退和仅供预览。不要把硬冻结后的等宽数列拿来判断本来有多少长短变化。预排报告不是歌词完整性审核，也不等于成片通过验收。正式制作可以使用先前的报告：
-
-```powershell
-python scripts/render_video.py lesson.json song.m4a --background-image poster.jpg --lyric-checklist lyric-checklist.json --use-layout-plan plan.json --output study.mp4
-```
-
-如果输入变化导致原方案不匹配，重新预排，不沿用旧报告。日常无需拆成两个命令：直接导出同样会先决定整首歌的模式，再开始编码。显式指定布局是人工覆盖，不是自动判断；报告应区分两者。此流程针对教学视频，不改变另行请求的离线 HTML 播放器。
+**成片构图的人工判断：** 对照同一时刻的原画与合成样张。确认 MV 不是被缩成小窗，主要面孔没有被最高卡长时间遮住，两表未挤出画幅；表头和词不跳位、没有旧字幕从遮盖区域侧边或底边露出。歌曲本身长宽比和必要留黑不算拼屏。最高卡和最宽卡可能不是同一句；不要只看一张“好看”的常规卡。如实记录看了哪些样张、哪些检查失败；若样张不足，补查该风险点再通过。
 
 ## 模式判断：全曲变化与海报版面的区别
 

@@ -161,7 +161,7 @@ def probe_duration(path):
     try:
         import av
         with path.open("rb") as f, av.open(f, options={"format_whitelist":DEMUXERS,"protocol_whitelist":"pipe"}) as c:
-            if c.duration and c.duration>0: return round(c.duration/av.time_base,3)
+            if c.duration and c.duration>0: return c.duration/av.time_base  # keep presentation precision until display
     except (ImportError,OSError,ValueError):
         pass
     return None

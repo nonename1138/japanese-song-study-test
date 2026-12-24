@@ -88,8 +88,9 @@ def build_checklist(media, review_path, output, ffprobe=None):
     prev = 0
     for i, item in enumerate(items, 1):
         key = f"L{i:03d}"
-        if not isinstance(item, dict) or item.get("status") != "verified":
-            raise ValueError(f"{key} 尚未核实，不能生成成片核对清单。")
+        if (not isinstance(item, dict) or item.get("status") != "verified" or
+                ("unresolved" in item and item["unresolved"] != [])):
+            raise ValueError(f"{key} 尚未核实或仍有待解决项目，不能生成成片核对清单。")
         a, b = item.get("start"), item.get("end")
         if not number(a) or not number(b) or not prev <= a < b <= limit + .002 or a >= limit \
                 or round(b * 1000) <= round(a * 1000):

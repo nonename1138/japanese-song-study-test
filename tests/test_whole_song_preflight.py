@@ -17,6 +17,7 @@ SCRIPTS = ROOT / "scripts"
 sys.path.insert(0, str(SCRIPTS))
 import video_cards
 from PIL import Image
+from workflow_fixture import accept_fixture_samples
 from lyric_fixture import write_checklist
 
 VIEW = dict(width=1280, height=720, transparent=True, overlay_box=(.03,.50,.94,.48))
@@ -161,12 +162,13 @@ class PreflightCLI(unittest.TestCase):
             # Featureless poster: prefer lower-left, with room above the midpoint.
             self.assertTrue(0 <= bx < .10 and bx+bw <= 1)
             self.assertTrue(0 < by < .5 < .90 <= by+bh <= 1)
-            raw=trace([*cli,"--preflight-only"]).stdout
+            samples = wd/"synthetic-samples"
+            raw=trace([*cli,"--preflight-only","--save-layout-plan",lock,"--sample-dir",samples]).stdout
             pre=json.loads(raw)["layoutPlan"]
             self.assertEqual(pre["selectedMode"],"stacked")
             self.assertFalse(any(wd.glob("*.mp4")))
-            lock.write_bytes(raw)
-            done=json.loads(trace([*cli,"--use-layout-plan",lock,"--output",dst]).stdout)
+            review = accept_fixture_samples(samples)
+            done=json.loads(trace([*cli,"--use-layout-plan",lock,"--review-file",review,"--output",dst]).stdout)
             self.assertEqual(done["layoutPlan"],pre)
             self.assertEqual(done["cardArrangement"],"stacked")
             pcm=lambda f:trace([*ff,"-i",f,"-map","0:a:0","-f","s16le","-c:a","pcm_s16le","pipe:1"]).stdout
@@ -176,7 +178,7 @@ class PreflightCLI(unittest.TestCase):
             song["lines"][0]["tokens"][0]["grammar"]="another meaningful grammar annotation"
             data.write_text(json.dumps(song),encoding="utf8")
             bad=wd/"must-not-render.mp4"
-            self.assertNotEqual(trace([*cli,"--use-layout-plan",lock,"--output",bad],check=False).returncode,0)
+            self.assertNotEqual(trace([*cli,"--use-layout-plan",lock,"--review-file",review,"--output",bad],check=False).returncode,0)
             self.assertFalse(bad.exists())
 
 

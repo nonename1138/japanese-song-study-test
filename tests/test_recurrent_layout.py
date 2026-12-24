@@ -9,6 +9,7 @@ import tempfile
 import unittest
 
 from test_whole_song_preflight import lesson, plan, SCRIPTS
+from workflow_fixture import accept_fixture_samples
 from lyric_fixture import write_checklist
 from PIL import Image
 
@@ -122,12 +123,13 @@ class RecurrentLayoutCLI(unittest.TestCase):
             cli = [sys.executable, "-B", SCRIPTS/"render_video.py", data, m4a, "--lyric-checklist", ref,
                    "--width", 1280, "--height", 720, "--background-image", poster,
                    "--card-box", ".03,.50,.94,.48"]
-            preflight = run([*cli, "--preflight-only"])
+            samples = wd/"synthetic-samples"
+            preflight = run([*cli, "--preflight-only", "--save-layout-plan", lock, "--sample-dir", samples])
             pre = json.loads(preflight)["layoutPlan"]
             self.assertEqual(pre["selectedMode"], "stacked")
             self.assertFalse(mp4.exists())
-            lock.write_bytes(preflight)
-            rendered = json.loads(run([*cli, "--use-layout-plan", lock, "--output", mp4]))
+            review = accept_fixture_samples(samples)
+            rendered = json.loads(run([*cli, "--use-layout-plan", lock, "--review-file", review, "--output", mp4]))
             self.assertEqual(rendered["layoutPlan"], pre)
             self.assertEqual(rendered["cardArrangement"], "stacked")
             def pcm(path):

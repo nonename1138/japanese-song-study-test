@@ -9,6 +9,7 @@ import sys
 import tempfile
 import unittest
 
+from workflow_fixture import checked_cli
 from lyric_fixture import write_checklist, write_json
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -81,8 +82,9 @@ class PosterAndNativeMV(unittest.TestCase):
         if strict:
             proof=write_checklist(self.d/"independent-checklist.json",source,REF,[(.30,.81),(1.60,2.19)])
             extra=["--lyric-checklist",proof]
-        p=self.command([sys.executable,"-B",SCRIPTS/"render_video.py",self.lesson,source,
-                        "--width",SIZE[0],"--height",SIZE[1],"--output",self.out,*extra,*args],expected)
+        p=checked_cli([sys.executable,"-B",SCRIPTS/"render_video.py",self.lesson,source,
+                        "--width",SIZE[0],"--height",SIZE[1],"--output",self.out,*extra,*args])
+        self.assertEqual(p.returncode,expected,p.stderr.decode("utf8","replace"))
         if expected:
             self.assertFalse(list(self.d.glob("study.*")),p.stderr)
             self.assertFalse(list(self.d.glob(".jp-lesson-*")),p.stderr)
