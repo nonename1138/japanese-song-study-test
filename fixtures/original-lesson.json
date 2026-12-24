@@ -1,0 +1,117 @@
+{
+  "title": "雨后转角 · 原创日语听辨练习",
+  "lines": [
+    {
+      "start": 0.35,
+      "end": 2.57425,
+      "text": "地図をたたんで、窓を開ける。",
+      "translation": "折起地图，打开窗户。",
+      "tokens": [
+        {
+          "surface": "地図",
+          "romaji": "chi zu",
+          "kana": "ちず",
+          "kind": "noun",
+          "grammar": "名词",
+          "meaning": "地图"
+        },
+        {
+          "surface": "を",
+          "romaji": "o",
+          "kana": "を",
+          "kind": "particle",
+          "grammar": "格助词：读作 o，标出后面动作的对象",
+          "meaning": "标出要折的东西"
+        },
+        {
+          "surface": "たたんで",
+          "romaji": "ta ta n de",
+          "kana": "たたんで",
+          "kind": "verb",
+          "grammar": "五段动词「たたむ」的て形（む→んで）；连接前后两个动作",
+          "meaning": "折起来，然后……"
+        },
+        {
+          "surface": "窓",
+          "romaji": "ma do",
+          "kana": "まど",
+          "kind": "noun",
+          "grammar": "名词",
+          "meaning": "窗户"
+        },
+        {
+          "surface": "を",
+          "romaji": "o",
+          "kana": "を",
+          "kind": "particle",
+          "grammar": "格助词：标出「開ける」的对象",
+          "meaning": "标出要打开的东西"
+        },
+        {
+          "surface": "開ける",
+          "romaji": "a ke ru",
+          "kana": "あける",
+          "kind": "verb",
+          "grammar": "一段动词「開ける」的辞书形；他动词",
+          "meaning": "打开"
+        }
+      ]
+    },
+    {
+      "start": 3.29425,
+      "end": 5.59575,
+      "text": "雨がやんだら、角を曲がろう。",
+      "translation": "等雨停了，我们就拐个弯吧。",
+      "tokens": [
+        {
+          "surface": "雨",
+          "romaji": "a me",
+          "kana": "あめ",
+          "kind": "noun",
+          "grammar": "名词",
+          "meaning": "雨"
+        },
+        {
+          "surface": "が",
+          "romaji": "ga",
+          "kana": "が",
+          "kind": "particle",
+          "grammar": "格助词：标记「やむ」的主语",
+          "meaning": "标明停的是雨"
+        },
+        {
+          "surface": "やんだら",
+          "romaji": "ya n da ra",
+          "kana": "やんだら",
+          "kind": "verb",
+          "grammar": "五段动词「やむ」的た形「やんだ」＋ら；表示条件或先后",
+          "meaning": "等……停了以后"
+        },
+        {
+          "surface": "角",
+          "romaji": "ka do",
+          "kana": "かど",
+          "kind": "noun",
+          "grammar": "名词",
+          "meaning": "拐角，街角"
+        },
+        {
+          "surface": "を",
+          "romaji": "o",
+          "kana": "を",
+          "kind": "particle",
+          "grammar": "格助词：这里标记经过或转过的位置，不是被改变的物体",
+          "meaning": "在这个拐角处"
+        },
+        {
+          "surface": "曲がろう",
+          "romaji": "ma ga ro o",
+          "kana": "まがろう",
+          "kind": "verb",
+          "grammar": "五段动词「曲がる」的意向形；这里是提议",
+          "meaning": "拐个弯吧"
+        }
+      ]
+    }
+  ]
+}

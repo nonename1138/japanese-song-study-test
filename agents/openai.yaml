@@ -1,0 +1,4 @@
+interface:
+  display_name: "听歌学日语 · 等宽递进实验版"
+  short_description: "原声教学视频：统一表宽、假名与整词单行居中，双表逐句递进无动画"
+  default_prompt: "用 $japanese-song-study-test 把这份音频或 MV 做成原声教学视频；核对唱词，预排全曲，使用等宽居中和双表递进，保持每格假名与单词各占一行。"
